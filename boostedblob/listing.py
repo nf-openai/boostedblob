@@ -394,35 +394,42 @@ async def _local_glob_scandir(path: LocalPath) -> AsyncIterator[DirEntry]:
 def _azure_get_entries(account: str, container: str, result: etree.Element) -> Iterator[DirEntry]:
     blobs = result.find("Blobs")
     assert blobs is not None
-    blob: str
-    for bp in blobs.iterfind("BlobPrefix"):
-        blob = bp.findtext("Name")  # type: ignore
-        path = AzurePath(account, container, blob)
-        yield DirEntry.from_dirpath(path)
-    for b in blobs.iterfind("Blob"):
-        blob = b.findtext("Name")  # type: ignore
-        path = AzurePath(account, container, blob)
-        if blob.endswith("/"):
+    for child in blobs:
+        if child.tag == "BlobPrefix":
+            blob = child.findtext("Name")  # type: ignore
+            path = AzurePath(account, container, blob)
             yield DirEntry.from_dirpath(path)
-        else:
-            # this is much more efficient than doing repeated finds, even if we get extra fields
-            props = {el.tag: el.text for el in b.find("Properties")}  # type: ignore
-            yield DirEntry.from_path_stat(path, AzureStat(props))
+        elif child.tag == "Blob":
+            blob = child.findtext("Name")  # type: ignore
+            path = AzurePath(account, container, blob)
+            if blob.endswith("/"):
+                yield DirEntry.from_dirpath(path)
+            else:
+                # this is much more efficient than doing repeated finds, even if we get extra fields
+                props = {el.tag: el.text for el in child.find("Properties")}  # type: ignore
+                yield DirEntry.from_path_stat(path, AzureStat(props))
 
 
 def _google_get_entries(bucket: str, result: Mapping[str, Any]) -> Iterator[DirEntry]:
-    if "prefixes" in result:
-        for blob in result["prefixes"]:
-            path = GooglePath(bucket, blob)
+    prefixes = iter(result.get("prefixes", []))
+    items = iter(result.get("items", []))
+    next_prefix = next(prefixes, None)
+    next_item = next(items, None)
+    while next_prefix is not None or next_item is not None:
+        if next_item is None or (
+            next_prefix is not None and next_prefix <= next_item["name"]
+        ):
+            path = GooglePath(bucket, next_prefix)
             yield DirEntry.from_dirpath(path)
-    if "items" in result:
-        for item in result["items"]:
-            blob = item["name"]
+            next_prefix = next(prefixes, None)
+        else:
+            blob = next_item["name"]
             path = GooglePath(bucket, blob)
-            if item["name"].endswith("/"):
+            if blob.endswith("/"):
                 yield DirEntry.from_dirpath(path)
             else:
-                yield DirEntry.from_path_stat(path, GoogleStat(item))
+                yield DirEntry.from_path_stat(path, GoogleStat(next_item))
+            next_item = next(items, None)
 
 
 async def _azure_list_containers(account: str) -> AsyncIterator[DirEntry]:
